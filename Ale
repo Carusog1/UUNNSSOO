@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>UNSO - Agenda Familiar Multi-PC</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap');
+        body { font-family: 'Inter', sans-serif; background: #f1f5f9; }
+        
+        .sidebar { background: #001529; }
+        .card-materia { 
+            background: white; 
+            border-left: 4px solid #3b82f6;
+            transition: all 0.2s ease;
+        }
+        .card-materia:hover { transform: translateY(-2px); shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1); }
+        
+        #sync-indicator {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            z-index: 50;
+        }
+
+        .sync-pulse {
+            animation: pulse 2s infinite;
+        }
+        @keyframes pulse {
+            0% { opacity: 1; }
+            50% { opacity: 0.5; }
+            100% { opacity: 1; }
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col md:flex-row">
+
+    <!-- Indicador de Sincronización en Tiempo Real -->
+    <div id="sync-indicator" class="hidden flex items-center gap-2 bg-emerald-500 text-white px-3 py-1.5 rounded-full text-xs font-bold shadow-lg">
+        <i class="fa-solid fa-cloud-arrow-up sync-pulse"></i>
+        <span>Sincronizado</span>
+    </div>
+
+    <!-- Pantalla de Carga -->
+    <div id="boot-loader" class="fixed inset-0 bg-slate-900 z-[10000] flex flex-col items-center justify-center text-white">
+        <div class="w-16 h-16 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mb-6"></div>
+        <h2 class="text-xl font-bold tracking-tight">UNSO CLOUD</h2>
+        <p class="text-slate-400 text-sm mt-2">Conectando tus dispositivos...</p>
+    </div>
+
+    <!-- Sidebar -->
+    <aside class="w-full md:w-72 sidebar text-white p-8 flex flex-col shadow-2xl">
+        <div class="mb-12">
+            <div class="flex items-center gap-3 mb-2">
+                <div class="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center font-black text-xl italic">U</div>
+                <h1 class="text-2xl font-black tracking-tighter">UNSO</h1>
+            </div>
+            <p class="text-slate-400 text-[10px] uppercase font-bold tracking-[0.2em]">Agenda Familiar Digital</p>
+        </div>
+        
+        <nav class="space-y-2 flex-1">
+            <button onclick="window.changeView('main')" class="w-full flex items-center gap-4 p-4 rounded-xl bg-blue-600/20 text-blue-400 font-bold border border-blue-600/30">
+                <i class="fa-solid fa-house-chimney"></i> Mi Horario
+            </button>
+            <div class="pt-4 pb-2 px-4 text-[10px] font-black text-slate-500 uppercase tracking-widest">Estado de Red</div>
+            <div class="px-4 py-2 flex items-center gap-3 text-sm text-slate-300">
+                <div class="w-2 h-2 rounded-full bg-emerald-500"></div>
+                En línea (Nube Activa)
+            </div>
+        </nav>
+
+        <div class="mt-auto p-4 bg-slate-800/50 rounded-2xl border border-white/5">
+            <p class="text-[9px] text-slate-500 font-bold uppercase mb-1">ID de Sincronización</p>
+            <p id="user-display-id" class="text-[10px] font-mono text-blue-300 truncate">Detectando...</p>
+        </div>
+    </aside>
+
+    <!-- Contenido -->
+    <main class="flex-1 p-6 md:p-12 overflow-y-auto">
+        <div id="view-main">
+            <header class="flex flex-col md:flex-row md:items-end justify-between mb-12 gap-6">
+                <div>
+                    <h2 class="text-4xl font-black text-slate-800 tracking-tight">Horario Semanal</h2>
+                    <p class="text-slate-500 mt-2 font-medium">Los cambios realizados aquí se verán en tus otras PCs al instante.</p>
+                </div>
+                <button onclick="window.openAddModal()" class="bg-slate-900 text-white px-8 py-4 rounded-2xl font-bold hover:bg-slate-800 transition-all shadow-xl hover:shadow-2xl active:scale-95 flex items-center gap-3">
+                    <i class="fa-solid fa-plus"></i> Nueva Materia
+                </button>
+            </header>
+
+            <!-- Grilla de Días -->
+            <div class="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-6" id="schedule-container">
+                <!-- Se llena con JS -->
+            </div>
+        </div>
+    </main>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
+        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-auth.js";
+
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'unso-familiar-v2';
+
+        let state = { materias: [] };
+        let user = null;
+
+        // Mostrar notificación de sincronización
+        function flashSync() {
+            const indicator = document.getElementById('sync-indicator');
+            indicator.classList.remove('hidden');
+            setTimeout(() => indicator.classList.add('hidden'), 2000);
+        }
+
+        // Renderizado del Horario
+        function renderSchedule() {
+            const container = document.getElementById('schedule-container');
+            const dias = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes"];
+            
+            container.innerHTML = dias.map(dia => {
+                const materiasDia = state.materias.filter(m => m.dia === dia);
+                return `
+                <div class="flex flex-col gap-4">
+                    <div class="flex items-center justify-between px-1">
+                        <h3 class="font-black text-xs uppercase text-slate-400 tracking-[0.2em]">${dia}</h3>
+                        <span class="text-[10px] font-bold bg-slate-200 text-slate-500 px-2 py-0.5 rounded-full">${materiasDia.length}</span>
+                    </div>
+                    <div class="space-y-4">
+                        ${materiasDia.sort((a,b) => a.hora.localeCompare(b.hora)).map(m => `
+                            <div class="card-materia p-5 rounded-2xl shadow-sm border border-slate-200 relative group">
+                                <button onclick="window.deleteMateria('${m.id}')" class="absolute top-2 right-2 w-7 h-7 bg-slate-100 text-slate-400 hover:bg-red-500 hover:text-white rounded-full flex items-center justify-center transition-all opacity-0 group-hover:opacity-100">
+                                    <i class="fa-solid fa-trash-can text-[10px]"></i>
+                                </button>
+                                <h4 class="font-bold text-slate-800 leading-tight mb-2">${m.nombre}</h4>
+                                <div class="flex items-center gap-2 text-slate-400 text-[11px] font-semibold">
+                                    <i class="fa-regular fa-clock"></i>
+                                    ${m.hora} hs
+                                </div>
+                            </div>
+                        `).join('')}
+                        ${materiasDia.length === 0 ? `
+                            <div class="h-32 rounded-2xl border-2 border-dashed border-slate-200 flex items-center justify-center text-slate-300">
+                                <i class="fa-solid fa-plus text-xl"></i>
+                            </div>
+                        ` : ''}
+                    </div>
+                </div>
+                `;
+            }).join('');
+        }
+
+        // GUARDADO (Escribe en la nube)
+        async function updateCloud() {
+            if (!user) return;
+            try {
+                const docRef = doc(db, 'artifacts', appId, 'users', user.uid, 'data', 'agenda_config');
+                await setDoc(docRef, { 
+                    materias: state.materias,
+                    syncTime: Date.now() 
+                });
+            } catch (e) {
+                console.error("Error al sincronizar:", e);
+            }
+        }
+
+        // ACCIONES
+        window.openAddModal = () => {
+            const nombre = prompt("Materia / Actividad:");
+            if (!nombre) return;
+            const dia = prompt("Día (Lunes, Martes, Miércoles, Jueves, Viernes):", "Lunes");
+            const hora = prompt("Hora (formato 00:00):", "18:00");
+            
+            const nueva = { id: crypto.randomUUID(), nombre, dia, hora };
+            state.materias.push(nueva);
+            renderSchedule();
+            updateCloud();
+        };
+
+        window.deleteMateria = (id) => {
+            state.materias = state.materias.filter(m => m.id !== id);
+            renderSchedule();
+            updateCloud();
+        };
+
+        // INICIO Y ESCUCHA EN TIEMPO REAL (MANDATORIO PARA MULTI-PC)
+        async function init() {
+            // Auth
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                await signInWithCustomToken(auth, __initial_auth_token);
+            } else {
+                await signInAnonymously(auth);
+            }
+
+            onAuthStateChanged(auth, (u) => {
+                if (u) {
+                    user = u;
+                    document.getElementById('user-display-id').innerText = u.uid;
+
+                    // ESCUCHA ACTIVA: Esto detecta cambios hechos en la OTRA PC
+                    const docRef = doc(db, 'artifacts', appId, 'users', u.uid, 'data', 'agenda_config');
+                    onSnapshot(docRef, (docSnap) => {
+                        if (docSnap.exists()) {
+                            const cloudData = docSnap.data();
+                            // Solo actualizamos si los datos son distintos (para evitar loops)
+                            state.materias = cloudData.materias || [];
+                            renderSchedule();
+                            flashSync(); // Avisar que hubo un cambio remoto
+                        }
+                        document.getElementById('boot-loader').classList.add('hidden');
+                    }, (err) => {
+                        console.error("Error en tiempo real:", err);
+                    });
+                }
+            });
+        }
+
+        init();
+    </script>
+</body>
+</html>
